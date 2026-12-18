@@ -174,7 +174,10 @@ def _synthesize_with_gemini(question: str, passages: list[RetrievedPassage]) -> 
             f"Question: {question}\n\n"
             f"Sources:\n{context_str}"
         )
-        client = genai.Client(api_key=settings.gemini_api_key)
+        client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=25_000),
+        )
         resp = client.models.generate_content(
             model=settings.gemini_model,
             contents=prompt,

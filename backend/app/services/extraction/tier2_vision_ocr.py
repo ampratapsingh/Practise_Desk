@@ -56,6 +56,8 @@ def normalize_image_orientation(
 
     with Image.open(src_path) as raw_img:
         img = ImageOps.exif_transpose(raw_img).convert("RGB")
+        if max(img.size) > 1600:
+            img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
         img.save(out_png_path, format="PNG")
 
         if not detect_with_ocr:
@@ -96,7 +98,10 @@ def _extract_with_gemini_vision(image_path: Path, page_number: int) -> tuple[Pag
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=settings.gemini_api_key)
+        client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=25_000),
+        )
         prompt = (
             "You are a forensic accounting document extractor. Transcribe this page in reading order.\n"
             "Return ONLY valid JSON matching this schema:\n"
