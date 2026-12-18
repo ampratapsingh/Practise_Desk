@@ -18,7 +18,7 @@ from app.services.retrieval import (
     get_cached_response,
     retrieve_evidence,
     store_cached_response,
-    synthesize_answer,
+    synthesize_answer_with_meta,
 )
 
 router = APIRouter(prefix="/api/firms/{firm_id}/clients/{client_id}/chat", tags=["chat"])
@@ -164,6 +164,8 @@ def ask_question(
     if cached is not None:
         answer = cached["answer"]
         citations = [CitationOut(**c) for c in cached["citations"]]
+        synthesis_mode = cached.get("synthesis_mode", "cached")
+        synthesis_note = cached.get("synthesis_note")
     else:
         passages = retrieve_evidence(
             db,
@@ -173,7 +175,7 @@ def ask_question(
             document_id=payload.document_id,
             top_k=6,
         )
-        answer = synthesize_answer(payload.question, passages)
+        answer, synthesis_mode, synthesis_note = synthesize_answer_with_meta(payload.question, passages)
 
         # If honest no-answer, do not attach misleading citations
         if answer.strip().lower().startswith("not found in the indexed documents"):
@@ -205,6 +207,8 @@ def ask_question(
             payload={
                 "answer": answer,
                 "citations": [c.model_dump() for c in citations],
+                "synthesis_mode": synthesis_mode,
+                "synthesis_note": synthesis_note,
             },
         )
 
@@ -240,4 +244,6 @@ def ask_question(
         cache_key=cache_key[:16],
         index_version=index_version,
         model_id=model_id,
+        synthesis_mode=synthesis_mode,
+        synthesis_note=synthesis_note,
     )

@@ -152,6 +152,8 @@ class AskResponse(BaseModel):
     cache_key: str
     index_version: int
     model_id: str
+    synthesis_mode: str = "local_fallback"
+    synthesis_note: str | None = None
 
 
 class ChatSessionOut(BaseModel):

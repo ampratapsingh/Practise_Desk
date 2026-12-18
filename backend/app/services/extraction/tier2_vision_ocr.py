@@ -1,7 +1,7 @@
 import json
+import logging
 from pathlib import Path
 from PIL import Image, ImageOps
-from rapidocr_onnxruntime import RapidOCR
 
 from app.config import settings
 from app.services.extraction.tier1_digital import (
@@ -11,12 +11,16 @@ from app.services.extraction.tier1_digital import (
     PageExtractionResult,
 )
 
-_ocr_engine: RapidOCR | None = None
+logger = logging.getLogger(__name__)
+_ocr_engine = None
 
 
-def _get_ocr_engine() -> RapidOCR:
+def _get_ocr_engine():
+    """Lazy-load RapidOCR so 512MB containers don't load ONNX Runtime when Gemini Vision is active."""
     global _ocr_engine
     if _ocr_engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+
         _ocr_engine = RapidOCR()
     return _ocr_engine
 
@@ -40,9 +44,11 @@ def _score_ocr_orientation(ocr_result) -> tuple[int, float]:
     return (horiz, avg_conf)
 
 
-def normalize_image_orientation(src_path: Path, out_png_path: Path) -> tuple[Path, list[str]]:
+def normalize_image_orientation(
+    src_path: Path, out_png_path: Path, detect_with_ocr: bool = True
+) -> tuple[Path, list[str]]:
     """
-    Apply EXIF transpose and detect 90/270-degree rotated scans using RapidOCR box geometry.
+    Apply EXIF transpose and optionally detect 90/270-degree rotated scans using RapidOCR.
     Saves the upright PNG to out_png_path.
     """
     warnings: list[str] = []
@@ -50,15 +56,16 @@ def normalize_image_orientation(src_path: Path, out_png_path: Path) -> tuple[Pat
 
     with Image.open(src_path) as raw_img:
         img = ImageOps.exif_transpose(raw_img).convert("RGB")
-
-        # Downscale very large images for faster OCR orientation check
-        ocr = _get_ocr_engine()
         img.save(out_png_path, format="PNG")
+
+        if not detect_with_ocr:
+            return out_png_path, warnings
+
+        ocr = _get_ocr_engine()
         res0, _ = ocr(str(out_png_path))
         horiz0, conf0 = _score_ocr_orientation(res0)
         total0 = len(res0) if res0 else 0
 
-        # If many boxes are vertical (height > width) or very few horizontal boxes found, check 90 & 270
         if total0 == 0 or horiz0 < max(2, int(total0 * 0.6)):
             best_angle = 0
             best_score = (horiz0, conf0)
@@ -82,9 +89,9 @@ def normalize_image_orientation(src_path: Path, out_png_path: Path) -> tuple[Pat
     return out_png_path, warnings
 
 
-def _extract_with_gemini_vision(image_path: Path, page_number: int) -> PageExtractionResult | None:
+def _extract_with_gemini_vision(image_path: Path, page_number: int) -> tuple[PageExtractionResult | None, str | None]:
     if not settings.gemini_api_key:
-        return None
+        return None, None
     try:
         from google import genai
         from google.genai import types
@@ -143,18 +150,23 @@ def _extract_with_gemini_vision(image_path: Path, page_number: int) -> PageExtra
             )
             for f in data.get("flagged_regions", [])
         ]
-        return PageExtractionResult(
-            page_number=page_number,
-            extraction_method="vision_ocr",
-            transcription=str(data.get("transcription", "")).strip(),
-            blocks=[],
-            tables=tables,
-            handwritten_notes=hw_notes,
-            flagged_regions=flagged,
-            image_path=str(image_path),
+        return (
+            PageExtractionResult(
+                page_number=page_number,
+                extraction_method="vision_ocr",
+                transcription=str(data.get("transcription", "")).strip(),
+                blocks=[],
+                tables=tables,
+                handwritten_notes=hw_notes,
+                flagged_regions=flagged,
+                image_path=str(image_path),
+            ),
+            None,
         )
-    except Exception:
-        return None
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__}: {str(exc)[:180]}"
+        logger.warning("Gemini Vision failed, falling back to RapidOCR: %s", err_msg)
+        return None, err_msg
 
 
 def extract_image_or_scanned_page(
@@ -164,14 +176,23 @@ def extract_image_or_scanned_page(
 ) -> PageExtractionResult:
     """
     Tier 2 extraction for standalone images and scanned PDF pages.
-    Normalizes orientation first, then uses Gemini Vision (if configured) or RapidOCR fallback.
+    Uses Gemini Vision first when configured (avoiding ONNX RAM spike), with RapidOCR fallback.
     """
-    upright_path, orient_warnings = normalize_image_orientation(src_image_path, out_png_path)
+    use_gemini = bool(settings.gemini_api_key)
+    upright_path, orient_warnings = normalize_image_orientation(
+        src_image_path, out_png_path, detect_with_ocr=not use_gemini
+    )
 
-    vision_res = _extract_with_gemini_vision(upright_path, page_number)
-    if vision_res is not None and vision_res.transcription:
-        vision_res.warnings.extend(orient_warnings)
-        return vision_res
+    vision_err: str | None = None
+    if use_gemini:
+        vision_res, vision_err = _extract_with_gemini_vision(upright_path, page_number)
+        if vision_res is not None and vision_res.transcription:
+            vision_res.warnings.extend(orient_warnings)
+            return vision_res
+        # Gemini failed: run RapidOCR orientation detection now before local OCR
+        upright_path, orient_warnings = normalize_image_orientation(
+            src_image_path, out_png_path, detect_with_ocr=True
+        )
 
     # Local RapidOCR fallback
     ocr = _get_ocr_engine()
@@ -184,7 +205,6 @@ def extract_image_or_scanned_page(
     flagged: list[FlaggedRegion] = []
 
     if ocr_res:
-        # Sort top-to-bottom, then left-to-right
         sorted_items = sorted(ocr_res, key=lambda item: (min(p[1] for p in item[0]), min(p[0] for p in item[0])))
         for item in sorted_items:
             box, text, conf = item[0], str(item[1]).strip(), float(item[2])
@@ -212,7 +232,9 @@ def extract_image_or_scanned_page(
                 blocks.append(ExtractedBlock(text=text, bbox=norm, kind="text"))
 
     warnings = list(orient_warnings)
-    if not settings.gemini_api_key:
+    if vision_err:
+        warnings.append(f"Gemini Vision fallback ({vision_err})")
+    elif not settings.gemini_api_key:
         warnings.append("Processed with local RapidOCR fallback (no external Vision API key configured)")
 
     return PageExtractionResult(

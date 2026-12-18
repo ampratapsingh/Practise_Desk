@@ -149,9 +149,9 @@ def retrieve_evidence(
     return candidates[:top_k]
 
 
-def _synthesize_with_gemini(question: str, passages: list[RetrievedPassage]) -> str | None:
+def _synthesize_with_gemini(question: str, passages: list[RetrievedPassage]) -> tuple[str | None, str | None]:
     if not settings.gemini_api_key or not passages:
-        return None
+        return None, None
     try:
         from google import genai
         from google.genai import types
@@ -180,18 +180,21 @@ def _synthesize_with_gemini(question: str, passages: list[RetrievedPassage]) -> 
             contents=prompt,
             config=types.GenerateContentConfig(temperature=0.0),
         )
-        return (resp.text or "").strip() or None
-    except Exception:
-        return None
+        text_out = (resp.text or "").strip()
+        if not text_out:
+            return None, "Gemini returned an empty response"
+        return text_out, None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {str(exc)[:180]}"
 
 
-def synthesize_answer(question: str, passages: list[RetrievedPassage]) -> str:
+def synthesize_answer_with_meta(question: str, passages: list[RetrievedPassage]) -> tuple[str, str, str | None]:
     """
-    Produce a grounded answer from retrieved passages, or 'Not found in the indexed documents.'
+    Produce (answer, synthesis_mode, synthesis_note) from retrieved passages.
     """
     terms = _extract_query_terms(question)
     if not passages or not terms:
-        return "Not found in the indexed documents."
+        return "Not found in the indexed documents.", "no_evidence", None
 
     # Check distinct query terms covered per document across retrieved passages
     # (e.g., an invoice header has 'SUPPLIER' while its line-item table has 'steel')
@@ -205,11 +208,11 @@ def synthesize_answer(question: str, passages: list[RetrievedPassage]) -> str:
 
     max_doc_terms = max((len(v) for v in terms_by_doc.values()), default=0)
     if len(terms) >= 2 and max_doc_terms < 2:
-        return "Not found in the indexed documents."
+        return "Not found in the indexed documents.", "no_evidence", None
 
-    llm_answer = _synthesize_with_gemini(question, passages)
+    llm_answer, llm_err = _synthesize_with_gemini(question, passages)
     if llm_answer:
-        return llm_answer
+        return llm_answer, "gemini", None
 
     # Deterministic grounded synthesis fallback
     lines = ["Based on the indexed documents:"]
@@ -218,7 +221,12 @@ def synthesize_answer(question: str, passages: list[RetrievedPassage]) -> str:
         if len(snippet) > 360:
             snippet = snippet[:357] + "..."
         lines.append(f"- [{p.filename}, p. {p.page_number} — {p.section_title}]: {snippet}")
-    return "\n".join(lines)
+    return "\n".join(lines), "local_fallback", llm_err
+
+
+def synthesize_answer(question: str, passages: list[RetrievedPassage]) -> str:
+    answer, _, _ = synthesize_answer_with_meta(question, passages)
+    return answer
 
 
 def build_cache_key(
