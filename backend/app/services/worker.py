@@ -84,8 +84,9 @@ def process_single_job(db: Session, job_id: str, worker_id: str = "worker-1") ->
     db.commit()
 
     try:
-        # Clean partial artifacts from any prior attempt before writing
+        # Clean partial artifacts from any prior attempt and commit immediately so we don't hold a SQLite write lock during OCR/Vision
         cleanup_document_artifacts(db, doc.id)
+        db.commit()
 
         if job.simulate_transient_error:
             # Consume the simulated transient fault so the next retry succeeds cleanly

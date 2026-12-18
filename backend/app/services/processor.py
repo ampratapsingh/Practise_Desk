@@ -30,6 +30,7 @@ class StageError(Exception):
 def process_document_pipeline(db: Session, doc: Document) -> int:
     """
     Full Tier 1 + Tier 2 extraction, invoice parsing, and FTS5 indexing pipeline.
+    Performs all heavy/network extraction in memory before opening a DB write transaction.
     """
     file_path = Path(doc.storage_path)
     if not file_path.exists():
@@ -39,7 +40,7 @@ def process_document_pipeline(db: Session, doc: Document) -> int:
     pages_dir.mkdir(parents=True, exist_ok=True)
     extracted_pages: list[PageExtractionResult] = []
 
-    # --- EXTRACTION STAGE ---
+    # --- EXTRACTION STAGE (purely in-memory + filesystem; no DB write lock held) ---
     try:
         if doc.mime_type == "application/pdf":
             try:
@@ -67,7 +68,6 @@ def process_document_pipeline(db: Session, doc: Document) -> int:
                 fitz_doc.close()
                 plumber_doc.close()
         else:
-            # PNG / JPEG standalone image
             png_path = pages_dir / "page_1.png"
             page_res = extract_image_or_scanned_page(file_path, png_path, page_number=1)
             extracted_pages.append(page_res)
@@ -77,7 +77,10 @@ def process_document_pipeline(db: Session, doc: Document) -> int:
     except Exception as exc:
         raise StageError("extraction", f"Extraction failed: {exc}") from exc
 
-    # Persist extracted pages & invoice structure
+    parsed_inv = parse_invoice_from_pages(doc.id, extracted_pages)
+    drafts = build_chunks_for_pages(doc.filename, extracted_pages)
+
+    # --- PERSIST + INDEX STAGE (fast millisecond DB write transaction) ---
     for p in extracted_pages:
         structured_payload = {
             "blocks": [asdict(b) for b in p.blocks],
@@ -99,7 +102,6 @@ def process_document_pipeline(db: Session, doc: Document) -> int:
             )
         )
 
-    parsed_inv = parse_invoice_from_pages(doc.id, extracted_pages)
     if parsed_inv:
         db.add(
             ExtractedInvoice(
@@ -120,9 +122,7 @@ def process_document_pipeline(db: Session, doc: Document) -> int:
         )
     db.flush()
 
-    # --- INDEXING STAGE ---
     try:
-        drafts = build_chunks_for_pages(doc.filename, extracted_pages)
         for d in drafts:
             chunk = DocumentChunk(
                 document_id=doc.id,
