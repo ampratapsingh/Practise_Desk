@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
+import time
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -178,11 +179,21 @@ def _synthesize_with_gemini(question: str, passages: list[RetrievedPassage]) -> 
             api_key=settings.gemini_api_key,
             http_options=types.HttpOptions(timeout=25_000),
         )
-        resp = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(temperature=0.0),
-        )
+        resp = None
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=settings.gemini_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(temperature=0.0),
+                )
+                break
+            except Exception as exc:
+                msg = str(exc)
+                if ("503" in msg or "429" in msg or "UNAVAILABLE" in msg) and attempt == 0:
+                    time.sleep(2)
+                    continue
+                raise
         text_out = (resp.text or "").strip()
         if not text_out:
             return None, "Gemini returned an empty response"

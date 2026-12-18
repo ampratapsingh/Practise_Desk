@@ -1,6 +1,7 @@
 import json
 import logging
 from pathlib import Path
+import time
 from PIL import Image, ImageOps
 
 from app.config import settings
@@ -140,17 +141,31 @@ def _extract_with_gemini_vision(image_path: Path, page_number: int) -> tuple[Pag
             "- If any mark, number, or handwriting is struck out, smudged, or illegible, DO NOT GUESS; put it in flagged_regions."
         )
         img_bytes = image_path.read_bytes()
-        resp = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=[
-                types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.0,
-            ),
-        )
+        resp = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = client.models.generate_content(
+                    model=settings.gemini_model,
+                    contents=[
+                        types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
+                        prompt,
+                    ],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.0,
+                    ),
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc)
+                if ("503" in msg or "429" in msg or "UNAVAILABLE" in msg) and attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                raise
+        if resp is None and last_exc is not None:
+            raise last_exc
         data = json.loads(resp.text or "{}")
         if isinstance(data, list):
             data = data[0] if data and isinstance(data[0], dict) else {}
