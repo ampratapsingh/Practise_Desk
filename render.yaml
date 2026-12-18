@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: practice-desk
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "720"
+      - key: MAX_FILE_SIZE_MB
+        value: "25"
+      - key: MAX_DOCS_PER_CLIENT
+        value: "50"
+      - key: GEMINI_API_KEY
+        sync: false
