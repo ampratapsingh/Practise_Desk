@@ -91,6 +91,28 @@ def normalize_image_orientation(
     return out_png_path, warnings
 
 
+def _safe_bbox(raw_bbox) -> list[float]:
+    """Normalize arbitrary/nested bbox shapes from Vision LLMs into [x0, y0, x1, y1] floats."""
+    if not isinstance(raw_bbox, list) or not raw_bbox:
+        return [0.0, 0.0, 1000.0, 1000.0]
+    flat: list[float] = []
+    for item in raw_bbox:
+        if isinstance(item, (list, tuple)):
+            for sub in item:
+                try:
+                    flat.append(float(sub))
+                except (TypeError, ValueError):
+                    pass
+        else:
+            try:
+                flat.append(float(item))
+            except (TypeError, ValueError):
+                pass
+    if len(flat) >= 4:
+        return flat[:4]
+    return [0.0, 0.0, 1000.0, 1000.0]
+
+
 def _extract_with_gemini_vision(image_path: Path, page_number: int) -> tuple[PageExtractionResult | None, str | None]:
     if not settings.gemini_api_key:
         return None, None
@@ -130,30 +152,43 @@ def _extract_with_gemini_vision(image_path: Path, page_number: int) -> tuple[Pag
             ),
         )
         data = json.loads(resp.text or "{}")
+        if isinstance(data, list):
+            data = data[0] if data and isinstance(data[0], dict) else {}
+        if not isinstance(data, dict):
+            data = {}
+
         tables = [
             ExtractedTable(
-                headers=[str(h) for h in t.get("headers", [])],
-                rows=[[str(c) for c in r] for r in t.get("rows", [])],
-                bbox=[float(v) for v in t.get("bbox", [0, 0, 1000, 1000])[:4]],
+                headers=[str(h) for h in t.get("headers", [])] if isinstance(t.get("headers"), list) else [],
+                rows=[
+                    [str(c) for c in r]
+                    for r in t.get("rows", [])
+                    if isinstance(r, list)
+                ]
+                if isinstance(t.get("rows"), list)
+                else [],
+                bbox=_safe_bbox(t.get("bbox")),
             )
-            for t in data.get("tables", [])
+            for t in (data.get("tables") or [])
+            if isinstance(t, dict)
         ]
         hw_notes = [
             ExtractedBlock(
                 text=str(n.get("text", "")),
-                bbox=[float(v) for v in n.get("bbox", [0, 0, 1000, 1000])[:4]],
+                bbox=_safe_bbox(n.get("bbox")),
                 kind="handwritten",
             )
-            for n in data.get("handwritten_notes", [])
-            if str(n.get("text", "")).strip()
+            for n in (data.get("handwritten_notes") or [])
+            if isinstance(n, dict) and str(n.get("text", "")).strip()
         ]
         flagged = [
             FlaggedRegion(
                 reason=str(f.get("reason", "Ambiguous or illegible region")),
                 text_hint=str(f.get("text_hint", "")),
-                bbox=[float(v) for v in f.get("bbox", [0, 0, 1000, 1000])[:4]],
+                bbox=_safe_bbox(f.get("bbox")),
             )
-            for f in data.get("flagged_regions", [])
+            for f in (data.get("flagged_regions") or [])
+            if isinstance(f, dict)
         ]
         return (
             PageExtractionResult(
