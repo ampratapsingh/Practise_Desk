@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     enable_background_worker: bool = True
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     openai_api_key: str = ""
 
     model_config = SettingsConfigDict(
