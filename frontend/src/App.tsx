@@ -4,6 +4,7 @@ import { api, getToken, setToken } from "./api";
 import { AuthScreen } from "./components/AuthScreen";
 import { EvidenceChat } from "./components/EvidenceChat";
 import { ExtractionInspector } from "./components/ExtractionInspector";
+import { ManageFirmModal } from "./components/ManageFirmModal";
 import type {
   AuthResponse,
   Citation,
@@ -33,6 +34,7 @@ export function App() {
   const [newClientName, setNewClientName] = useState("");
   const [newClientCode, setNewClientCode] = useState("");
   const [showNewClient, setShowNewClient] = useState(false);
+  const [showManageFirm, setShowManageFirm] = useState(false);
 
   // Restore session on mount
   useEffect(() => {
@@ -187,9 +189,14 @@ export function App() {
           </select>
 
           {canAdmin && (
-            <button type="button" onClick={() => setShowNewClient((v) => !v)}>
-              + Client
-            </button>
+            <>
+              <button type="button" onClick={() => setShowNewClient((v) => !v)}>
+                + Client
+              </button>
+              <button type="button" onClick={() => setShowManageFirm(true)}>
+                Manage Firm
+              </button>
+            </>
           )}
 
           <span style={{ fontSize: 12, color: "#cbd5e1" }}>{user.full_name}</span>
@@ -363,6 +370,14 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {showManageFirm && (
+        <ManageFirmModal
+          firmId={activeFirmId}
+          clients={clients}
+          onClose={() => setShowManageFirm(false)}
+        />
+      )}
     </div>
   );
 }

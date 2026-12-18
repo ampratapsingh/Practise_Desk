@@ -6,6 +6,7 @@ import type {
   ClientWorkspace,
   DocumentItem,
   ExtractionResponse,
+  FirmMember,
   UploadItemResult,
 } from "./types";
 
@@ -80,6 +81,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, code }),
     }),
+
+  listMembers: (firmId: string) => apiFetch<FirmMember[]>(`/api/firms/${firmId}/members`),
+
+  inviteMember: (
+    firmId: string,
+    payload: { email: string; full_name: string; password: string; role: "admin" | "accountant" | "client_user" }
+  ) =>
+    apiFetch<FirmMember>(`/api/firms/${firmId}/members`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  assignClient: (firmId: string, clientId: string, userId: string) =>
+    apiFetch<{ assigned: boolean; already_assigned: boolean }>(
+      `/api/firms/${firmId}/clients/${clientId}/assign`,
+      {
+        method: "POST",
+        body: JSON.stringify({ user_id: userId }),
+      }
+    ),
 
   listDocuments: (firmId: string, clientId: string) =>
     apiFetch<DocumentItem[]>(`/api/firms/${firmId}/clients/${clientId}/documents`),

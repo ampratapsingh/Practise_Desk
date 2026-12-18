@@ -30,6 +30,14 @@ export interface ClientWorkspace {
   created_at: string;
 }
 
+export interface FirmMember {
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: RoleType;
+  assigned_client_ids: string[];
+}
+
 export type DocumentStatus = "Queued" | "Processing" | "Ready" | "Failed";
 
 export interface DocumentItem {
