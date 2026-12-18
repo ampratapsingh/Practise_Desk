@@ -194,7 +194,10 @@ def extract_image_or_scanned_page(
         if vision_res is not None and vision_res.transcription:
             vision_res.warnings.extend(orient_warnings)
             return vision_res
-        # Gemini failed: run RapidOCR orientation detection now before local OCR
+        # In production (512MB free-tier containers), avoid loading RapidOCR/ONNX if Gemini Vision errored
+        if settings.app_env == "production":
+            raise RuntimeError(f"Gemini Vision extraction failed: {vision_err or 'empty transcription'}")
+        # Local/dev fallback: run RapidOCR orientation detection before local OCR
         upright_path, orient_warnings = normalize_image_orientation(
             src_image_path, out_png_path, detect_with_ocr=True
         )
